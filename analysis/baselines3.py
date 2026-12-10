@@ -18,8 +18,8 @@ OUT = os.path.join(ROOT, 'runs', 'baselines3', *(['pilot'] if PILOT else []))
 CACHE = os.path.join(OUT, 'cache')
 RES = os.path.join(OUT, 'results.json')
 GUESS = VH3((0.64, 0.66), (0.0, 0.0))
-N_FIT, N_SWEEP, N_RR = (200, 300, 300) if PILOT else (1500, 600, 1500)
-GRID = [0.6, 0.8, 1.0, 1.2, 1.4] if PILOT else [round(0.6 + 0.1 * i, 1) for i in range(9)]
+N_FIT, N_HOLD, N_SWEEP, N_RR = (200, 100, 300, 300) if PILOT else (1500, 300, 600, 1500)
+GRID = [round(0.6 + 0.2 * i, 1) for i in range(8)] if PILOT else [round(0.6 + 0.1 * i, 1) for i in range(15)]
 WORKERS = 8
 
 def load():
@@ -93,17 +93,31 @@ def fit_stage(policy, seed):
 def main():
     os.makedirs(CACHE, exist_ok=True)
     res = load()
-    res['config'] = {'pilot': PILOT, 'n_fit': N_FIT, 'n_sweep': N_SWEEP, 'grid': GRID, 'n_rr': N_RR,
+    if res.get('config', {}).get('grid') != GRID:
+        res.pop('sweep', None)
+    res['config'] = {'pilot': PILOT, 'n_fit': N_FIT, 'n_hold': N_HOLD, 'n_sweep': N_SWEEP, 'grid': GRID, 'n_rr': N_RR,
                      'guess': {'theta': GUESS.theta.tolist(), 'bias': GUESS.bias.tolist()}}
     r0 = stage(res, 'fit0', lambda: fit_stage(GUESS, 1))
     v0 = VH3(r0['theta'], r0['bias'])
     r1 = stage(res, 'fit1', lambda: fit_stage(v0, 2))
-    keep = r1['test']['logloss'] <= r1['policy_test']['logloss']  # round-1 fit vs round-0 fit, on round-1 held-out games
-    best = VH3(r1['theta'], r1['bias']) if keep else v0
+    v1 = VH3(r1['theta'], r1['bias'])
+
+    def holdout():
+        # fresh games of the round-0 fit (as fit1's data; seed disjoint from both rounds): fit0 vs fit1 log-loss
+        progs, m, w, _ = selfplay(v0, N_HOLD, 5)
+        return {'n_games': N_HOLD, 'n_rows': len(m), 'fit0': scores(v0.mixed(progs, m), m, w), 'fit1': scores(v1.mixed(progs, m), m, w)}
+    hold = stage(res, 'holdout', holdout)
+    keep = hold['fit1']['logloss'] <= hold['fit0']['logloss']
+    best = v1 if keep else v0
     res['vh3'] = {'theta': best.theta.tolist(), 'bias': best.bias.tolist(), 'from': 'fit1' if keep else 'fit0'}
     sweep = stage(res, 'sweep', lambda: {str(th): evaluate3([partial(v2tuned, th), V2, V2], N_SWEEP, WORKERS, 3) for th in GRID})
     th = max(GRID, key=lambda x: sweep[str(x)]['p'][0])
     res['v2tuned3_threshold'] = th
+    setup = {'threshold': th, 'vh3': res['vh3']}
+    if res.get('rr_setup') != setup:
+        for k in [k for k in res if k.startswith('rr ')]:
+            del res[k]
+    res['rr_setup'] = setup
     agents = {'Random': RandomAgent, 'V2': V2, 'V2Tuned3': partial(v2tuned, th), 'Solver+VH3': partial(SolverAgent, best)}
     for x in agents:
         for b in agents:
@@ -124,6 +138,9 @@ def report(res):
         print(f"{r}: theta={np.round(f['theta'], 4).tolist()} bias={np.round(f['bias'], 4).tolist()} iters={f['newton_iters']} "
               f"test ll={f['test']['logloss']:.4f} (prior {f['prior_logloss']:.4f}, policy {f['policy_test']['logloss']:.4f}) "
               f"ECE={np.round(f['test']['ece'], 4).tolist()}")
+    h = res['holdout']
+    print(f"holdout ({h['n_games']} games): fit0 ll={h['fit0']['logloss']:.4f} ECE={np.round(h['fit0']['ece'], 4).tolist()}, "
+          f"fit1 ll={h['fit1']['logloss']:.4f} ECE={np.round(h['fit1']['ece'], 4).tolist()}")
     print('VH3:', res['vh3'])
     print('V2Tuned3 sweep [X, V2, V2]:', {k: round(v['p'][0], 3) for k, v in res['sweep'].items()}, '-> threshold', res['v2tuned3_threshold'])
     names = ['Random', 'V2', 'V2Tuned3', 'Solver+VH3']
