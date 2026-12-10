@@ -4,7 +4,7 @@ from itertools import product, combinations
 from numba import njit
 from game import State
 
-# board: prog int8[2, 13] (index = column sum, banked heights); a column is blocked when max(prog[:, c]) == LEN[c]
+# board: prog int8[N, 13] (N players; index = column sum, banked heights); a column is blocked when max(prog[:, c]) == LEN[c]
 # turn situation: tmp int8[13] absolute temp heights, 0 = no marker; key(tmp) is a unique int64
 LEN = np.array([0, 0, 3, 5, 7, 9, 11, 13, 11, 9, 7, 5, 3], np.int8)
 STRIDE = np.zeros(13, np.int64)
@@ -125,7 +125,10 @@ def n_markers(tmp):
 
 @njit(cache=True)
 def blocked(prog, c):
-    return max(prog[0, c], prog[1, c]) == LEN[c]
+    for q in range(prog.shape[0]):
+        if prog[q, c] == LEN[c]:
+            return True
+    return False
 
 @njit(cache=True)
 def score(prog, p):
@@ -214,13 +217,13 @@ def stop_wins(prog, p, tmp):
 
 @njit(cache=True)
 def apply_stop(prog, p, tmp):
-    # returns the banked board; claims reset the opponent's progress; winner iff score(new, p) >= 3
+    # returns the banked board; claims reset the opponents' progress; winner iff score(new, p) >= 3
     new = prog.copy()
     for c in range(2, 13):
         if tmp[c] > 0:
-            new[p, c] = tmp[c]
             if tmp[c] == LEN[c]:
-                new[1 - p, c] = 0
+                new[:, c] = 0
+            new[p, c] = tmp[c]
     return new
 
 @njit(cache=True)
@@ -292,8 +295,7 @@ def enumerate_turn(prog, p, max_depth=-1, k0=0, children=False):
 
 def from_state(s):
     # game.State -> (prog, player, tmp)
-    assert s.num_agents == 2
-    prog = np.zeros((2, 13), np.int8)
+    prog = np.zeros((s.num_agents, 13), np.int8)
     for c in range(2, 13):
         prog[:, c] = s.track_state[c]
     tmp = np.zeros(13, np.int8)
@@ -303,12 +305,12 @@ def from_state(s):
 
 def to_state(prog, p, tmp=None, dice=None, wait_for_go=False):
     rs = random.getstate()
-    s = State()
+    s = State(num_agents=len(prog))
     random.setstate(rs)
     s.wait_for_go = wait_for_go
     s.cur_agent_idx = int(p)
-    s.track_state = [[int(prog[0, c]), int(prog[1, c])] for c in range(13)]
-    s.score = [int(score(prog, q)) for q in range(2)]
+    s.track_state = [[int(h) for h in prog[:, c]] for c in range(13)]
+    s.score = [int(score(prog, q)) for q in range(len(prog))]
     if tmp is not None:
         s.tmp_track = [c for c in range(2, 13) if tmp[c] > 0]
         s.tmp_progress = [int(tmp[c]) for c in s.tmp_track]

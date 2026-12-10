@@ -64,3 +64,42 @@ def nll(p, y):
 
 def log_loss(p, y):
     return float(np.mean(nll(p, y)))
+
+# VH3: P(i wins | board, m to move) = softmax_i(theta . [top3_i, claims_i] + b[(i - m) % N]), b[0] = 0 (N = 2: VH claim_top3
+# with bias = -b[1])
+def design3(progs, ms):
+    # [n, N, 2 + N - 1]: per-seat [top3, claims, one-hot turn offset k = 1..N-1]
+    f = np.asarray(progs)[:, :, 2:] / FRAC
+    k = (np.arange(f.shape[1]) - np.asarray(ms).reshape(-1, 1)) % f.shape[1]
+    return np.concatenate([np.stack([_top3(f), (f == 1).sum(-1)], -1), k[..., None] == np.arange(1, f.shape[1])], -1).astype(np.float64)
+
+def softmax(s):
+    e = np.exp(s - s.max(-1, keepdims=True))
+    return e / e.sum(-1, keepdims=True)
+
+class VH3:
+    def __init__(self, theta=(0.64, 0.66), bias=(0.0, 0.0)):
+        self.theta, self.bias = np.asarray(theta, np.float64), np.asarray(bias, np.float64)
+
+    def mixed(self, progs, ms):
+        return softmax(design3(progs, ms) @ np.r_[self.theta, self.bias])
+
+    def __call__(self, progs, m):
+        return self.mixed(progs, np.full(len(progs), m))
+
+    def __repr__(self):
+        return f'VH3(theta={self.theta.round(4).tolist()}, bias={self.bias.round(4).tolist()})'
+
+def fit3(Z, y, l2=1e-6, iters=50):
+    # conditional logit by Newton: Z [n, N, K], y [n] winning seat; returns (theta, bias, Newton iterations)
+    w = np.zeros(Z.shape[2])
+    for it in range(1, iters + 1):
+        P = softmax(Z @ w)
+        zbar = np.einsum('ni,nik->nk', P, Z)
+        g = (Z[np.arange(len(y)), y] - zbar).sum(0) - l2 * w
+        H = np.einsum('ni,nij,nik->jk', P, Z, Z) - zbar.T @ zbar + l2 * np.eye(len(w))
+        step = np.linalg.solve(H, g)
+        w += step
+        if np.abs(step).max() < 1e-10:
+            break
+    return w[:2], w[2:], it
