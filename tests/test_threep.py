@@ -7,7 +7,8 @@ from game import Game, State, Action
 from baselines import V2, RandomAgent
 from heuristics import VH, VH3, design3, fit3
 from solver_agent import SolverAgent
-from turn_solver import stop_values
+import pytest
+from turn_solver import stop_values, solve_turn
 from eval3 import evaluate3
 from test_fastrules import _tmp
 
@@ -81,6 +82,17 @@ def test_stop_values_three_player():
     stop, bust = stop_values(prog, 2, v, keys)
     assert stop[0] == -np.inf and np.isclose(bust, v(prog[None], 0)[0, 2])
     assert np.isclose(stop[1], v(fr.apply_stop(prog, 2, fr.decode(keys[1]))[None], 0)[0, 2])
+
+def test_vh3_two_player_solve_matches_vh():
+    vh = VH('claim_top3', [0.6431, 0.6591], 0.2690)
+    prog = np.minimum(_boards(1, players=2, seed=4)[0], np.maximum(fr.LEN - 1, 0)).astype(np.int8)
+    for p in (0, 1):
+        a, b = solve_turn(prog, p, vh), solve_turn(prog, p, VH3(vh.theta, (-vh.bias,)))
+        assert np.allclose(a.best, b.best) and np.allclose(a.bust_val, b.bust_val)
+
+def test_two_player_value_fn_rejected_in_three_player():
+    with pytest.raises(ValueError, match='2-player value function'):
+        solve_turn(np.zeros((3, 13), np.int8), 0, VH('claim_top3', [0.6, 0.6], 0.2))
 
 def test_solver_agent_games():
     random.seed(1)

@@ -93,10 +93,10 @@ def fit_stage(policy, seed):
 def main():
     os.makedirs(CACHE, exist_ok=True)
     res = load()
-    if res.get('config', {}).get('grid') != GRID:
-        res.pop('sweep', None)
-    res['config'] = {'pilot': PILOT, 'n_fit': N_FIT, 'n_hold': N_HOLD, 'n_sweep': N_SWEEP, 'grid': GRID, 'n_rr': N_RR,
-                     'guess': {'theta': GUESS.theta.tolist(), 'bias': GUESS.bias.tolist()}}
+    config = {'pilot': PILOT, 'n_fit': N_FIT, 'n_hold': N_HOLD, 'n_sweep': N_SWEEP, 'grid': GRID, 'n_rr': N_RR,
+              'guess': {'theta': GUESS.theta.tolist(), 'bias': GUESS.bias.tolist()}}
+    if res.get('config') != config:
+        res = {'config': config}  # every stage depends on the config (self-play games stay cached in CACHE)
     r0 = stage(res, 'fit0', lambda: fit_stage(GUESS, 1))
     v0 = VH3(r0['theta'], r0['bias'])
     r1 = stage(res, 'fit1', lambda: fit_stage(v0, 2))
@@ -113,11 +113,6 @@ def main():
     sweep = stage(res, 'sweep', lambda: {str(th): evaluate3([partial(v2tuned, th), V2, V2], N_SWEEP, WORKERS, 3) for th in GRID})
     th = max(GRID, key=lambda x: sweep[str(x)]['p'][0])
     res['v2tuned3_threshold'] = th
-    setup = {'threshold': th, 'vh3': res['vh3']}
-    if res.get('rr_setup') != setup:
-        for k in [k for k in res if k.startswith('rr ')]:
-            del res[k]
-    res['rr_setup'] = setup
     agents = {'Random': RandomAgent, 'V2': V2, 'V2Tuned3': partial(v2tuned, th), 'Solver+VH3': partial(SolverAgent, best)}
     for x in agents:
         for b in agents:

@@ -46,8 +46,8 @@ def _wins(prog, p, keys):
 
 def stop_values(prog, p, value_fn, keys):
     # stop[i] = P(p wins) after banking keys[i] (1 on a win, -inf for the empty tmp); bust_val = P(p wins) after a bust.
-    # value_fns with a banked method (value_net.FusedNet) evaluate the banked boards from the keys directly
-    if hasattr(value_fn, 'banked'):
+    # value_fns with a banked method (value_net.FusedNet, 2 players) evaluate the banked boards from the keys directly
+    if hasattr(value_fn, 'banked') and len(prog) == 2:
         win = _wins(prog, p, keys)
         ask = ~win & (keys != 0)
         v = 1 - value_fn.banked(prog, p, keys[ask])
@@ -55,7 +55,12 @@ def stop_values(prog, p, value_fn, keys):
         boards, win = _stop_boards(prog, p, keys)
         ask = ~win & (keys != 0)
         v = value_fn(np.concatenate([boards[ask], prog[None]]), (p + 1) % len(prog))
-        v = 1 - v if len(prog) == 2 else v[:, p]
+        if v.ndim == 2:
+            v = v[:, p]
+        elif len(prog) == 2:
+            v = 1 - v
+        else:
+            raise ValueError(f'2-player value function (1-D output) used in a {len(prog)}-player game')
     stop = np.where(win, 1.0, -np.inf)
     stop[ask] = v[:-1]
     return stop, v[-1]
