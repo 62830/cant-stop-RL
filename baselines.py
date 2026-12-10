@@ -29,3 +29,11 @@ class V2Tuned(Fraction_Eval_Agent_v2):
             if tmp_progress[i] == l:
                 return False
         return fraction_score < self.threshold
+
+class V2Tuned3(V2Tuned):
+    threshold = 1.4  # 3-player go threshold: best of the pilot sweep (analysis/baselines3.py), at the grid edge
+
+def v2tuned(threshold):
+    a = V2Tuned()
+    a.threshold = threshold
+    return a

@@ -3,6 +3,7 @@ from numba import njit
 import fastrules as fr
 
 # value_fn(progs int8[n, 2, 13], to_move) -> float64[n]: P(to_move wins) at the start of to_move's turn
+# N > 2 players: value_fn(progs int8[n, N, 13], to_move) -> float64[n, N]: P(seat i wins)
 
 class Solution:
     def __init__(self, prog, p, limit, keys, depth, index, best, stop, go, pbust, bust_val, child=None, order=None):
@@ -26,7 +27,7 @@ class Solution:
 @njit(cache=True)
 def _stop_boards(prog, p, keys):
     n = len(keys)
-    boards = np.empty((n, 2, 13), np.int8)
+    boards = np.empty((n, prog.shape[0], 13), np.int8)
     win = np.zeros(n, np.bool_)
     tmp = np.zeros(13, np.int8)
     for i in range(n):
@@ -49,14 +50,15 @@ def stop_values(prog, p, value_fn, keys):
     if hasattr(value_fn, 'banked'):
         win = _wins(prog, p, keys)
         ask = ~win & (keys != 0)
-        v = value_fn.banked(prog, p, keys[ask])
+        v = 1 - value_fn.banked(prog, p, keys[ask])
     else:
         boards, win = _stop_boards(prog, p, keys)
         ask = ~win & (keys != 0)
-        v = value_fn(np.concatenate([boards[ask], prog[None]]), 1 - p)
+        v = value_fn(np.concatenate([boards[ask], prog[None]]), (p + 1) % len(prog))
+        v = 1 - v if len(prog) == 2 else v[:, p]
     stop = np.where(win, 1.0, -np.inf)
-    stop[ask] = 1 - v[:-1]
-    return stop, 1 - v[-1]
+    stop[ask] = v[:-1]
+    return stop, v[-1]
 
 @njit(cache=True)
 def _order(prog, p, keys):
