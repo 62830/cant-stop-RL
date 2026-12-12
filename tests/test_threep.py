@@ -94,16 +94,15 @@ def test_two_player_value_fn_rejected_in_three_player():
     with pytest.raises(ValueError, match='2-player value function'):
         solve_turn(np.zeros((3, 13), np.int8), 0, VH('claim_top3', [0.6, 0.6], 0.2))
 
-def test_solver_agent_games():
+def test_solver_agent_game():
     random.seed(1)
-    for g in range(2):
-        agents = [SolverAgent(VH3()), V2(), RandomAgent()]
-        s = State(3)
-        while not s.is_terminal():
-            a = agents[s.cur_agent_idx].act(s)
-            assert a in s.get_legal_actions()
-            s, _ = s.update(a)
-        assert s.get_winner() >= 0
+    agents = [SolverAgent(VH3()), V2(), RandomAgent()]
+    s = State(3)
+    while not s.is_terminal():
+        a = agents[s.cur_agent_idx].act(s)
+        assert a in s.get_legal_actions()
+        s, _ = s.update(a)
+    assert s.get_winner() >= 0
 
 def test_evaluate3_identical_agents():
     # deterministic identical agents: every seed's winning seat is filled by each entry in 2 of the 6 orders

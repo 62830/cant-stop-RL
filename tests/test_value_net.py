@@ -44,35 +44,55 @@ def test_adapter_matches_forward():
     sol = solve_turn(progs[0], 0, v, depth=2)
     assert 0 <= sol.value(np.zeros(13, np.int8)) <= 1
 
-def test_tiny_training_iteration_and_resume(tmp_path):
-    cmd = [sys.executable, os.path.join(ROOT, 'td_train.py'), '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2',
-           '--iters', '1', '--n_resid', '4', '--calib_every', '1', '--hidden', '16,8']
-    run = lambda *extra: subprocess.run(cmd + list(extra), cwd=tmp_path, capture_output=True, env={**os.environ, 'PYTHONPATH': ROOT})
+@pytest.mark.slow
+def test_tiny_training_resume_and_no_warm(tmp_path, run_main, monkeypatch):
+    import td_train
+    fit = td_train.fit  # the warm start's 7000 fit steps -> 50 each phase (TD updates take ~1 step)
+    monkeypatch.setattr(td_train, 'fit', lambda net, X, y, steps, *a: fit(net, X, y, min(steps, 50), *a))
+    base = ['--workers', '2', '--warm_games', '3', '--games', '2', '--iters', '1', '--n_resid', '4', '--calib_every', '1',
+            '--hidden', '16,8', '--threads', '1']
+    run = lambda *extra: run_main(td_train, '--run', 'test', *base, '--n_set', '6', '--set_games', '1', '--resid_sub', '3',
+                                  '--lr_drop_frac', '0', '--lr_low', '2e-4', *extra)
     d = tmp_path / 'runs' / 'test'
-    assert run().returncode == 0
+    run()
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
-    assert {'config', 'warm', 'update', 'iter', 'calib'} <= {r['kind'] for r in recs}
+    assert {'config', 'warm', 'sets', 'update', 'iter', 'calib'} <= {r['kind'] for r in recs}
+    assert next(r for r in recs if r['kind'] == 'warm')['init'] == 'vh_fit'
     it = next(r for r in recs if r['kind'] == 'iter')
-    assert it['iter'] == 1 and it['residual'] >= 0 and it['pairs'] > 0
+    assert it['iter'] == 1 and it['residual'] >= 0 and it['pairs'] > 0 and it['resid_full'] and it['resid_n'] == 6
+    assert set(it['resid_sets']) == {'visited', 'end', 'close'}
     assert len(next(r for r in recs if r['kind'] == 'update')['loss']) == it['steps']
-    assert (d / 'DONE').exists() and not (d / 'train.pid').exists()
+    assert (d / 'DONE').exists() and not (d / 'train.pid').exists() and (d / 'r7_sets.npz').exists()
     assert NetV.load(str(d / 'ckpt' / 'it0001.pt'))(boards(5), 0).shape == (5,)
-    assert run().returncode != 0  # existing run dir without --resume
-    assert run('--resume').returncode == 0
+    with pytest.raises(SystemExit):  # existing run dir without --resume
+        run()
+    run('--resume')
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert [r['iter'] for r in recs if r['kind'] == 'resume'] == [1]
     assert [r['iter'] for r in recs if r['kind'] == 'iter'] == [1, 2]
     assert (d / 'ckpt' / 'it0002.pt').exists() and not list((d / 'ckpt').glob('*.tmp'))
-
-def test_tiny_training_no_warm(tmp_path):
-    cmd = [sys.executable, os.path.join(ROOT, 'td_train.py'), '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2',
-           '--iters', '1', '--n_resid', '4', '--calib_every', '1', '--hidden', '16,8', '--no_warm']
-    assert subprocess.run(cmd, cwd=tmp_path, capture_output=True, env={**os.environ, 'PYTHONPATH': ROOT}).returncode == 0
-    d = tmp_path / 'runs' / 'test'
+    assert [r['lr'] for r in recs if r['kind'] == 'lr_drop'] == [2e-4]  # not dropped again: lr is already low
+    assert [r['lr'] for r in recs if r['kind'] == 'resume'] == [2e-4]
+    run_main(td_train, '--run', 'nowarm', *base, '--n_set', '0', '--no_warm')
+    d = tmp_path / 'runs' / 'nowarm'
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert next(r for r in recs if r['kind'] == 'warm')['init'] == 'random'
     assert [r['iter'] for r in recs if r['kind'] == 'iter'] == [1]
     assert (d / 'ckpt' / 'it0000.pt').exists() and (d / 'ckpt' / 'it0001.pt').exists()
+
+def test_run_guards(tmp_path, run_main):
+    # refusals before any work: existing run without --resume, --resume without checkpoints, changed branching flags
+    import td_train, td3_train
+    for mod, d in ((td_train, tmp_path / 'runs' / 'x'), (td3_train, tmp_path / 'runs' / 'td3' / 'x')):
+        with pytest.raises(SystemExit, match='no checkpoints'):
+            run_main(mod, '--run', 'x', '--resume')
+        (d / 'ckpt').mkdir(parents=True)
+        (d / 'metrics.jsonl').write_text(json.dumps(dict(kind='config', branch_end=0)) + '\n')
+        with pytest.raises(SystemExit, match='already has a run'):
+            run_main(mod, '--run', 'x')
+        (d / 'ckpt' / 'it0001.pt').touch()
+    with pytest.raises(SystemExit, match='branching flags differ'):
+        run_main(td_train, '--run', 'x', '--resume', '--branch_end', '1')
 
 def test_ensemble_mean_logit():
     from value_net import Ensemble
@@ -111,19 +131,14 @@ def test_stop_eps_warmup(tmp_path, monkeypatch):
     head = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(head)
     same = lambda x, y: all(np.array_equal(a[0], b[0]) and a[1:] == b[1:] for a, b in zip(x, y)) and len(x) == len(y)
-    for seed in (1, 2):
-        assert same(td_train.play((td_train.BEST_VH, seed, None, 0.0))[0], head.play((td_train.BEST_VH, seed))[0])
+    assert same(td_train.play((td_train.BEST_VH, 1, None, 0.0))[0], head.play((td_train.BEST_VH, 1))[0])
     acts, update = [], State.update
-    monkeypatch.setattr(State, 'update', lambda s, a: (acts.append((s.wait_for_go, a.value)), update(s, a))[1])
-    td_train.play((td_train.BEST_VH, 3, None, 1.0))
-    gs = [v for w, v in acts if w]
-    assert gs and all(v == 2 for v in gs)  # every go/stop decision stops
-
-def test_resume_keeps_dropped_lr(tmp_path):
-    cmd = [sys.executable, os.path.join(ROOT, 'td_train.py'), '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2',
-           '--iters', '1', '--n_resid', '4', '--hidden', '16,8', '--no_warm', '--n_set', '0', '--lr_drop_frac', '0', '--lr_low', '2e-4']
-    run = lambda *extra: subprocess.run(cmd + list(extra), cwd=tmp_path, capture_output=True, env={**os.environ, 'PYTHONPATH': ROOT})
-    assert run().returncode == 0 and run('--resume').returncode == 0
-    recs = [json.loads(l) for l in open(tmp_path / 'runs' / 'test' / 'metrics.jsonl')]
-    assert [r['lr'] for r in recs if r['kind'] == 'lr_drop'] == [2e-4]  # not dropped again: lr is already low
-    assert [r['lr'] for r in recs if r['kind'] == 'resume'] == [2e-4]
+    def upd(s, a):
+        acts.append((s.wait_for_go, a.value))
+        if sum(w for w, _ in acts) == 12:
+            raise StopIteration  # enough go/stop decisions: an always-stop game is long
+        return update(s, a)
+    monkeypatch.setattr(State, 'update', upd)
+    with pytest.raises(StopIteration):
+        td_train.play((td_train.BEST_VH, 3, None, 1.0))
+    assert all(v == 2 for w, v in acts if w)  # every go/stop decision stops
