@@ -112,26 +112,20 @@ def test_seat_rotation_symmetry():
     np.testing.assert_allclose(rel(v(progs, 1), np.ones(300, int)), v(rot(progs, np.ones(300, int)), 0), atol=1e-6)
 
 @pytest.mark.slow
-def test_tiny_run_and_resume(tmp_path, run_main, monkeypatch):
-    import td3_train, types
+def test_tiny_run_and_resume(tmp_path, train, run_main):
     sys.path.insert(0, os.path.join(ROOT, 'analysis'))
     import dash3
-    fit = td3_train.fit  # the warm start's 7000 fit steps -> 50 each phase (TD updates take ~1 step)
-    monkeypatch.setattr(td3_train, 'fit', lambda net, X, Y, steps, *a: fit(net, X, Y, min(steps, 50), *a))
-    gates = []  # the gate subprocess, in-process
-    monkeypatch.setattr(td3_train, 'subprocess', types.SimpleNamespace(run=lambda cmd, check: gates.append(run_main(td3_train, *cmd[2:]))))
-    run = lambda *extra: run_main(td3_train, '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2', '--iters', '1',
+    run = lambda *extra: train('td3_train', '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2', '--iters', '1',
                                   '--n_resid', '4', '--calib_every', '1', '--resid_every', '1', '--hidden', '16,8', '--gate_n', '3',
                                   '--threads', '1', *extra)
     d = tmp_path / 'runs' / 'td3' / 'test'
-    run()
-    run('--resume')
-    assert len(gates) == 2 and (d / 'DONE').exists()
+    assert run().returncode == 0
+    assert run('--resume').returncode == 0 and (d / 'DONE').exists()
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert {'config', 'warm', 'update', 'iter', 'calib', 'gate', 'resume'} <= {r['kind'] for r in recs}
     it = [r for r in recs if r['kind'] == 'iter']
     assert [r['iter'] for r in it] == [1, 2] and it[0]['residual'] >= 0 and len(it[0]['v_mean']) == 3
     assert [r['iter'] for r in recs if r['kind'] == 'gate'] == [1, 2]
     assert NetV.load(str(d / 'ckpt' / 'it0002.pt'))(boards(5), 0).shape == (5, 3)
-    run_main(dash3, 'test')
+    run_main(dash3, 'test')  # no Pool / torch
     assert 'base64' in open(d / 'dashboard.html').read()

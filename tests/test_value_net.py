@@ -45,16 +45,13 @@ def test_adapter_matches_forward():
     assert 0 <= sol.value(np.zeros(13, np.int8)) <= 1
 
 @pytest.mark.slow
-def test_tiny_training_resume_and_no_warm(tmp_path, run_main, monkeypatch):
-    import td_train
-    fit = td_train.fit  # the warm start's 7000 fit steps -> 50 each phase (TD updates take ~1 step)
-    monkeypatch.setattr(td_train, 'fit', lambda net, X, y, steps, *a: fit(net, X, y, min(steps, 50), *a))
+def test_tiny_training_resume_and_no_warm(tmp_path, train):
     base = ['--workers', '2', '--warm_games', '3', '--games', '2', '--iters', '1', '--n_resid', '4', '--calib_every', '1',
             '--hidden', '16,8', '--threads', '1']
-    run = lambda *extra: run_main(td_train, '--run', 'test', *base, '--n_set', '6', '--set_games', '1', '--resid_sub', '3',
+    run = lambda *extra: train('td_train', '--run', 'test', *base, '--n_set', '6', '--set_games', '1', '--resid_sub', '3',
                                   '--lr_drop_frac', '0', '--lr_low', '2e-4', *extra)
     d = tmp_path / 'runs' / 'test'
-    run()
+    assert run().returncode == 0
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert {'config', 'warm', 'sets', 'update', 'iter', 'calib'} <= {r['kind'] for r in recs}
     assert next(r for r in recs if r['kind'] == 'warm')['init'] == 'vh_fit'
@@ -64,16 +61,15 @@ def test_tiny_training_resume_and_no_warm(tmp_path, run_main, monkeypatch):
     assert len(next(r for r in recs if r['kind'] == 'update')['loss']) == it['steps']
     assert (d / 'DONE').exists() and not (d / 'train.pid').exists() and (d / 'r7_sets.npz').exists()
     assert NetV.load(str(d / 'ckpt' / 'it0001.pt'))(boards(5), 0).shape == (5,)
-    with pytest.raises(SystemExit):  # existing run dir without --resume
-        run()
-    run('--resume')
+    assert 'already has a run' in run().stderr  # existing run dir without --resume
+    assert run('--resume').returncode == 0
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert [r['iter'] for r in recs if r['kind'] == 'resume'] == [1]
     assert [r['iter'] for r in recs if r['kind'] == 'iter'] == [1, 2]
     assert (d / 'ckpt' / 'it0002.pt').exists() and not list((d / 'ckpt').glob('*.tmp'))
     assert [r['lr'] for r in recs if r['kind'] == 'lr_drop'] == [2e-4]  # not dropped again: lr is already low
     assert [r['lr'] for r in recs if r['kind'] == 'resume'] == [2e-4]
-    run_main(td_train, '--run', 'nowarm', *base, '--n_set', '0', '--no_warm')
+    assert train('td_train', '--run', 'nowarm', *base, '--n_set', '0', '--no_warm').returncode == 0
     d = tmp_path / 'runs' / 'nowarm'
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert next(r for r in recs if r['kind'] == 'warm')['init'] == 'random'
@@ -81,7 +77,7 @@ def test_tiny_training_resume_and_no_warm(tmp_path, run_main, monkeypatch):
     assert (d / 'ckpt' / 'it0000.pt').exists() and (d / 'ckpt' / 'it0001.pt').exists()
 
 def test_run_guards(tmp_path, run_main):
-    # refusals before any work: existing run without --resume, --resume without checkpoints, changed branching flags
+    # refusals before any Pool / torch work (so in-process is safe): existing run without --resume, --resume without checkpoints, changed branching flags
     import td_train, td3_train
     for mod, d in ((td_train, tmp_path / 'runs' / 'x'), (td3_train, tmp_path / 'runs' / 'td3' / 'x')):
         with pytest.raises(SystemExit, match='no checkpoints'):
