@@ -9,3 +9,6 @@ runs/*/ckpt
 runs/*/DONE
 runs/*.log
 runs/*/train.pid
+runs/td3/*/ckpt
+runs/td3/*/DONE
+runs/td3/*/train.pid

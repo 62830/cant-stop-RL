@@ -44,26 +44,35 @@ def _wins(prog, p, keys):
         win[i] = fr.stop_wins(prog, p, fr.decode_into(keys[i], tmp))
     return win
 
-def stop_values(prog, p, value_fn, keys):
+def stop_values(prog, p, value_fn, keys, full=False):
     # stop[i] = P(p wins) after banking keys[i] (1 on a win, -inf for the empty tmp); bust_val = P(p wins) after a bust.
-    # value_fns with a banked method (value_net.FusedNet, 2 players) evaluate the banked boards from the keys directly
-    if hasattr(value_fn, 'banked') and len(prog) == 2:
+    # value_fns with a banked method (value_net.FusedNet) evaluate the banked boards from the keys directly.
+    # full: also the value vectors by absolute seat, S [n, N] (one-hot p on a win, nan for the empty tmp) and after a bust
+    N = len(prog)
+    if hasattr(value_fn, 'banked') and getattr(value_fn, 'players', 2) == N:
         win = _wins(prog, p, keys)
         ask = ~win & (keys != 0)
-        v = 1 - value_fn.banked(prog, p, keys[ask])
+        V = value_fn.banked(prog, p, keys[ask])
     else:
         boards, win = _stop_boards(prog, p, keys)
         ask = ~win & (keys != 0)
-        v = value_fn(np.concatenate([boards[ask], prog[None]]), (p + 1) % len(prog))
-        if v.ndim == 2:
-            v = v[:, p]
-        elif len(prog) == 2:
-            v = 1 - v
-        else:
-            raise ValueError(f'2-player value function (1-D output) used in a {len(prog)}-player game')
+        V = value_fn(np.concatenate([boards[ask], prog[None]]), (p + 1) % N)
+    if V.ndim == 2:
+        v = V[:, p]
+    elif N == 2:
+        v = 1 - V
+    else:
+        raise ValueError(f'2-player value function (1-D output) used in a {N}-player game')
     stop = np.where(win, 1.0, -np.inf)
     stop[ask] = v[:-1]
-    return stop, v[-1]
+    if not full:
+        return stop, v[-1]
+    if V.ndim == 1:
+        V = np.stack([v, V] if p == 0 else [V, v], 1)
+    S = np.full((len(keys), N), np.nan)
+    S[win] = np.eye(N)[p]
+    S[ask] = V[:-1]
+    return stop, v[-1], S, V[-1]
 
 @njit(cache=True)
 def _order(prog, p, keys):
@@ -119,6 +128,45 @@ def _fill(prog, p, keys, depth, child, stop, bust_val, limit, order):
         best[i] = max(stop[i], g)
     return best, go, pbust
 
+@njit(cache=True)
+def _start_vec(depth, child, stop, go, best, S, bust_vec, limit, order):
+    # value vector of row 0 under the mover's policy of _fill (stop unless go > stop; per roll the first best pick):
+    # pushes reach probability forward (parents first) and sums the stop vectors and the bust vector it ends on
+    ptr, cmv, crow = child
+    mass, vec = np.zeros(len(stop)), np.zeros(S.shape[1])
+    mass[0] = 1.0
+    srow, urow = np.empty(13, np.int64), np.empty(len(fr.UPAIRS), np.int64)
+    sv, uv = np.empty(13), np.empty(len(fr.UPAIRS))
+    pb = 0.0
+    for i in order[::-1]:
+        w = mass[i]
+        if w == 0.0:
+            continue
+        if depth[i] == limit or stop[i] >= 1.0 or not go[i] > stop[i]:
+            vec += w * S[i]
+            continue
+        sv[:] = -1.0
+        for e in range(ptr[i], ptr[i + 1]):
+            if cmv[e] < 11:
+                sv[cmv[e] + 2], srow[cmv[e] + 2] = best[crow[e]], crow[e]
+        for u in range(len(uv)):
+            a, b = fr.UPAIRS[u, 0], fr.UPAIRS[u, 1]
+            uv[u], urow[u] = (sv[a], srow[a]) if sv[a] >= sv[b] else (sv[b], srow[b])
+        for e in range(ptr[i], ptr[i + 1]):
+            if cmv[e] >= 11:
+                uv[cmv[e] - 11], urow[cmv[e] - 11] = best[crow[e]], crow[e]
+        for r in range(fr.N_ROLLS):
+            v, k = -1.0, -1
+            for j in range(fr.ROLL_NPAIRS[r]):
+                u = fr.ROLL_UPAIR[r, j]
+                if uv[u] > v:
+                    v, k = uv[u], urow[u]
+            if k < 0:
+                pb += w * fr.ROLL_PROB[r]
+            else:
+                mass[k] += w * fr.ROLL_PROB[r]
+    return vec + pb * bust_vec
+
 _graphs = {}  # (p, from turn start) -> (graph key, graph) of p's last such solve; a turn after a bust reuses it
 
 def turn_graph(prog, p, limit, k0):
@@ -132,17 +180,21 @@ def turn_graph(prog, p, limit, k0):
         hit = _graphs[(p, k0 == 0)] = (gk, (keys, depth, index, child))
     return hit[1]
 
-def solve_turn(prog, p, value_fn, depth=None, tmp=None):
-    # solves the rest of the turn from tmp (default: turn start); winning stops are not expanded
+def solve_turn(prog, p, value_fn, depth=None, tmp=None, vec=False):
+    # solves the rest of the turn from tmp (default: turn start); winning stops are not expanded. vec: also .vec [N],
+    # P(seat i wins) by absolute seat from tmp under the mover's policy
     # depth k: min-roll-distance horizon, situations first reachable in k rolls must stop (a realizable policy, so a
     # lower bound, monotone in k; exact once k > max distance). From the empty tmp k is raised to 1 (it can't stop).
     k0 = 0 if tmp is None else fr.key(tmp)
     limit = -1 if depth is None else max(depth, int(k0 == 0))
     keys, dep, index, child = turn_graph(prog, p, limit, k0)
-    stop, bust_val = stop_values(prog, p, value_fn, keys)
+    stop, bust_val, *full = stop_values(prog, p, value_fn, keys, vec)
     order = _order(prog, p, keys)
     best, go, pbust = _fill(prog, p, keys, dep, child, stop, bust_val, limit, order)
-    return Solution(prog, p, limit, keys, dep, index, best, stop, go, pbust, bust_val, child, order)
+    sol = Solution(prog, p, limit, keys, dep, index, best, stop, go, pbust, bust_val, child, order)
+    if vec:
+        sol.vec = _start_vec(dep, child, stop, go, best, *full, limit, order)
+    return sol
 
 def best_move(sol, tmp, roll):
     # roll: 4 dice or a roll index; returns (move (a, b), new tmp) maximizing best, or None on a bust
