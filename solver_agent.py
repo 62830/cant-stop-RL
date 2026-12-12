@@ -12,9 +12,9 @@ def tmp_of(track, progress):
 class SolverAgent:
     # solves each turn once, re-solving from the current tmp when its row wasn't expanded (missing, horizon, win leaf);
     # depth k makes it a receding-horizon agent: picks are scored against horizon stop values, then it re-solves there.
-    # v2_picks / v2_gostop delegate that decision to v2 (ablations)
-    def __init__(self, value_fn, depth=None, v2_picks=False, v2_gostop=False):
-        self.value_fn, self.depth, self.v2_picks, self.v2_gostop = value_fn, depth, v2_picks, v2_gostop
+    # v2_picks / v2_gostop delegate that decision to v2 (ablations); vec: solutions carry value vectors (solve_turn)
+    def __init__(self, value_fn, depth=None, v2_picks=False, v2_gostop=False, vec=False):
+        self.value_fn, self.depth, self.v2_picks, self.v2_gostop, self.vec = value_fn, depth, v2_picks, v2_gostop, vec
         self.v2 = V2()
         self.reset()
 
@@ -27,7 +27,7 @@ class SolverAgent:
         k = fr.key(tmp)
         s = self.sol
         if s is None or board != self.board or k not in s.index or np.isnan(s.go[s.index[k]]):
-            self.sol = solve_turn(prog, p, self.value_fn, self.depth, tmp if k else None)
+            self.sol = solve_turn(prog, p, self.value_fn, self.depth, tmp if k else None, self.vec)
             self.board = board
             self.n_solves += 1
         return self.sol
