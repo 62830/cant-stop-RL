@@ -27,6 +27,9 @@ def _game3(agents, seed, refs=None):
     random.seed(seed)
     for a in agents + list(refs or ()):
         a.reset()
+    for a in agents:
+        if hasattr(a, 'sit'):
+            a.sit(agents)
     s, luck, n = State(len(agents)), np.zeros(len(agents)), 0
     while not s.is_terminal():
         act = agents[s.cur_agent_idx].act(s)
@@ -91,7 +94,7 @@ def evaluate3_paired_detail(makes, n=600, workers=8, seed=0, ref=BEST_VH3, boot=
     # games as evaluate3; each also scores Y_i = 1[entry i wins] - sum_t L_t,i over chance events (luck3, reference solver
     # R = solve_turn(., ., ref)), an unbiased control variate. Per entry over seed clusters (mean of a seed's seat orders):
     # raw / adj (mean, 95% normal CI), their SDs, var_ratio raw/adj (estimate, bootstrap 95% CI over seeds); arrays
-    # result, luck [seeds, orders, 3] (by entry) and n_events [seeds, orders]
+    # result, luck [seeds, orders, 3] (by entry) and n_events [seeds, orders]; perms: the seat orders (entry per seat)
     orders, games = _run3(makes, n, workers, seed, ref)
     k = len(orders)
     games.sort(key=lambda g: (g[0], orders.index(g[1])))
@@ -101,7 +104,7 @@ def evaluate3_paired_detail(makes, n=600, workers=8, seed=0, ref=BEST_VH3, boot=
     raw, adj = res.mean(1), (res - luck).mean(1)
     idx = np.random.default_rng(0).integers(0, len(raw), (boot, len(raw)))
     ratio = raw[idx].var(1, ddof=1) / np.maximum(adj[idx].var(1, ddof=1), 1e-300)  # [boot, 3]
-    return dict(n=len(games), orders=k, seeds=len(raw), raw=[_ci(x) for x in raw.T], adj=[_ci(x) for x in adj.T],
+    return dict(n=len(games), orders=k, perms=orders, seeds=len(raw), raw=[_ci(x) for x in raw.T], adj=[_ci(x) for x in adj.T],
                 sd_raw=[_sd(x) for x in raw.T], sd_adj=[_sd(x) for x in adj.T],
                 var_ratio=[(_sd(r) ** 2 / max(_sd(a) ** 2, 1e-300), tuple(np.percentile(q, [2.5, 97.5])))
                            for r, a, q in zip(raw.T, adj.T, ratio.T)],

@@ -196,6 +196,11 @@ def solve_turn(prog, p, value_fn, depth=None, tmp=None, vec=False):
         sol.vec = _start_vec(dep, child, stop, go, best, *full, limit, order)
     return sol
 
+def plan_vec(sol, value_fn):
+    # value vector [N] at sol's turn start (sol solved from it) when the mover follows sol's plan, value_fn at the leaves
+    _, _, S, bv = stop_values(sol.prog, sol.p, value_fn, sol.keys, True)
+    return _start_vec(sol.depth, sol.child, sol.stop, sol.go, sol.best, S, bv, sol.limit, sol.order)
+
 def best_move(sol, tmp, roll):
     # roll: 4 dice or a roll index; returns (move (a, b), new tmp) maximizing best, or None on a bust
     if sol.depth[sol.row(tmp)] == sol.limit:

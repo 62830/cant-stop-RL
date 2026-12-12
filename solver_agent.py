@@ -46,3 +46,32 @@ class SolverAgent:
         if np.isnan(sol.go[sol.row(tmp)]):
             return legal[0]  # going on from a winning stop (delegated go): every pick still wins
         return max(legal, key=lambda a: sol.value(tmp_of(*state.unsafe_pick(a))))
+
+class Target:
+    # value_fn [n, N]: q = vf's P(T wins) at seat T, 1 - q elsewhere (not a distribution): a solver on it maximizes q when
+    # T moves and minimizes it for any other mover, a win by the mover is 1 to both objectives
+    def __init__(self, vf, T):
+        self.vf, self.T, self.players = vf, T, getattr(vf, 'players', 3)
+        if hasattr(vf, 'banked'):
+            self.banked = lambda prog, p, keys: self.split(vf.banked(prog, p, keys))
+
+    def split(self, V):
+        q = V[:, self.T]
+        W = np.repeat((1 - q)[:, None], self.players, 1)
+        W[:, self.T] = q
+        return W
+
+    def __call__(self, progs, m):
+        return self.split(self.vf(progs, m))
+
+class LearnerAgent(SolverAgent):
+    # solver on Target(vf, T); per game (sit) T = its own seat (mode 'br') or the one seat not played by a LearnerAgent
+    # ('coalition'). eval3 calls sit(agents in seat order) after reset
+    def __init__(self, vf, mode, vec=False):
+        super().__init__(Target(vf, None), vec=vec)
+        self.mode = mode
+
+    def sit(self, agents):
+        self.value_fn.T = agents.index(self) if self.mode == 'br' else \
+            next(i for i, x in enumerate(agents) if not isinstance(x, LearnerAgent))
+        self.reset()
