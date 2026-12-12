@@ -78,12 +78,15 @@ def test_k0_identical_and_branching_tags():
     assert _same(ref, recs)  # branching never perturbs the game
     assert len(gaps) == len(recs) and solves == len(recs)
     seen = {(r[0].tobytes(), r[1]) for r in recs}
-    for i, (b, m, y, tag) in enumerate(extra):
+    solved = set()
+    for b, m, y, tag in extra:
         assert tag in ('end', 'close') and legal(b) and (b.tobytes(), m) not in seen
         seen.add((b.tobytes(), m))
-        assert i > 3 or y == solve_turn(b, m, BEST_VH).value(ZERO)
+        if tag not in solved:  # exact target: the first extra of each tag
+            solved.add(tag)
+            assert y == solve_turn(b, m, BEST_VH).value(ZERO)
     n = {k: sum(e[3] == k for e in extra) for k in ('end', 'close')}
-    assert 0 < n['end'] <= len(recs) and 0 < n['close'] <= 2 * len(recs)
+    assert 0 < n['end'] <= len(recs) and 0 < n['close'] <= 2 * len(recs) and solved == {'end', 'close'}
     # each extra board ends a turn of the game: p banked (a claim can reset the opponent's column) or busted; opponent to move
     for b, m, *_ in extra:
         assert any(p == 1 - m and (b[1 - p] <= prog[1 - p]).all() and (b[p] >= prog[p]).all()
