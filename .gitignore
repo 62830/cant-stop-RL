@@ -12,3 +12,7 @@ runs/*/train.pid
 runs/td3/*/ckpt
 runs/td3/*/DONE
 runs/td3/*/train.pid
+runs/br3/*/ckpt
+runs/br3/*/DONE
+runs/br3/*/train.pid
+runs/br3/*/pi.pt
