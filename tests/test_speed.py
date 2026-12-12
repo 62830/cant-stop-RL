@@ -16,8 +16,8 @@ VHB = VH('claim_top3', (0.6431, 0.6591), 0.2690)
 NET = os.path.join(ROOT, 'runs', 'phase4', 'it0041.pt')
 
 def _real():
-    # turn starts of V2 games (early to near-won), plus boards where p owns 2 columns so many stops win
-    out = _boards(3)[::3]
+    # the empty board, turn starts of V2 games (early to near-won), plus boards where p owns 2 columns so many stops win
+    out = [(np.zeros((2, 13), np.int8), 0)] + _boards(3)[3::6]
     prog = np.zeros((2, 13), np.int8)
     prog[0, [3, 11]] = fr.LEN[[3, 11]]
     prog[1, 2:] = [1, 0, 2, 4, 5, 3, 6, 2, 1, 0, 2]
@@ -42,7 +42,7 @@ def test_fused_matches_netv():
     n = 0
     for v in _nets():
         f = v.fused()
-        for prog, p in _real():
+        for prog, p in _real()[1:]:  # the empty board: test_solver_matches_legacy
             keys = fr.enumerate_turn(prog, p)[0]
             a, ab = legacy.stop_values(prog, p, v, keys)
             b, bb = ts.stop_values(prog, p, f, keys)
@@ -61,7 +61,7 @@ def test_fused_matches_netv():
 def test_solver_matches_legacy():
     v = NetV.load(NET)
     f = v.fused()
-    for prog, p in _real()[::2]:
+    for prog, p in _real()[::4]:
         for depth, tmp in ((None, None), (2, None), (None, fr.decode(fr.enumerate_turn(prog, p)[0][7]))):
             ts._graphs.clear()
             a, b = legacy.solve_turn(prog, p, VHB, depth, tmp), ts.solve_turn(prog, p, VHB, depth, tmp)

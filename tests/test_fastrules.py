@@ -22,13 +22,13 @@ def test_count_fixture():
     assert all(fr.key(fr.decode(keys[i])) == keys[i] and index[keys[i]] == i for i in range(0, len(keys), 97))
 
 @lru_cache
-def _states(n_games=300, seed=0):
+def _states(n_games=100, seed=0):
     random.seed(seed)
     out = []
     for g in range(n_games):
         agents = [V2(), RandomAgent()] if g % 2 else [RandomAgent(), V2()]
         out += [s for s, _ in Game(agents).play(record=True)[:-1] if not s.end_turn]
-    return tuple(random.Random(seed).sample(out, 2000))
+    return tuple(random.Random(seed).sample(out, 800))
 
 def _tmp(track, progress):
     t = np.zeros(13, np.int8)

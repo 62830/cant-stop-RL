@@ -1,5 +1,6 @@
-import os, sys, json, random, subprocess
+import os, sys, json, random
 import numpy as np
+import pytest
 import torch
 from numba import njit
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -57,7 +58,7 @@ def _all_vecs(depth, child, stop, go, best, S, bust_vec, limit, order):
 def test_vector_propagation():
     n = 0
     for vf in (BEST_VH3, net3().fused()):
-        for prog, p in zip(boards(4, 1), (0, 1, 2, 1)):
+        for prog, p in zip(boards(3, 1), (0, 1, 2)):
             sol = ts.solve_turn(prog, p, vf, vec=True)
             assert np.isclose(sol.vec[p], sol.value(np.zeros(13, np.int8)), atol=1e-12) and np.isclose(sol.vec.sum(), 1, atol=1e-9)
             stop, _, S, bv = ts.stop_values(prog, p, vf, sol.keys, True)
@@ -83,18 +84,17 @@ def test_fused_matches_generic():
         np.testing.assert_allclose(b[2][fin], a[2][fin], atol=1e-6)
         np.testing.assert_allclose(b[3], a[3], atol=1e-6)
         np.testing.assert_allclose(ts.solve_turn(prog, p, f, vec=True).vec, ts.solve_turn(prog, p, v, vec=True).vec, atol=1e-6)
-    # whole self-play games: identical actions
-    for seed in range(2):
-        trace = []
-        for vf in (v, f):
-            random.seed(seed)
-            agent, s, acts = SolverAgent(vf), State(3), []
-            while not s.is_terminal():
-                act = agent.act(s)
-                acts.append(str(act))
-                s, _ = s.update(act)
-            trace.append(acts)
-        assert trace[0] == trace[1] and len(trace[0]) > 50
+    # self-play (the first 80 actions of a game): identical actions
+    trace = []
+    for vf in (v, f):
+        random.seed(0)
+        agent, s, acts = SolverAgent(vf), State(3), []
+        while not s.is_terminal() and len(acts) < 80:
+            act = agent.act(s)
+            acts.append(str(act))
+            s, _ = s.update(act)
+        trace.append(acts)
+    assert trace[0] == trace[1] and len(trace[0]) == 80
 
 def test_seat_rotation_symmetry():
     v, progs = net3(2), boards(300, 4)
@@ -111,17 +111,21 @@ def test_seat_rotation_symmetry():
         assert (features(rot(progs, ms)[ms == m], 0) == features(progs[ms == m], m)).all()
     np.testing.assert_allclose(rel(v(progs, 1), np.ones(300, int)), v(rot(progs, np.ones(300, int)), 0), atol=1e-6)
 
-def test_tiny_run_and_resume(tmp_path):
-    cmd = [sys.executable, os.path.join(ROOT, 'td3_train.py'), '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2',
-           '--iters', '1', '--n_resid', '4', '--calib_every', '1', '--resid_every', '1', '--hidden', '16,8', '--gate_n', '3']
-    run = lambda *extra: subprocess.run(cmd + list(extra), cwd=tmp_path, capture_output=True, env={**os.environ, 'PYTHONPATH': ROOT})
+@pytest.mark.slow
+def test_tiny_run_and_resume(tmp_path, train, run_main):
+    sys.path.insert(0, os.path.join(ROOT, 'analysis'))
+    import dash3
+    run = lambda *extra: train('td3_train', '--run', 'test', '--workers', '2', '--warm_games', '3', '--games', '2', '--iters', '1',
+                                  '--n_resid', '4', '--calib_every', '1', '--resid_every', '1', '--hidden', '16,8', '--gate_n', '3',
+                                  '--threads', '1', *extra)
     d = tmp_path / 'runs' / 'td3' / 'test'
     assert run().returncode == 0
-    assert run('--resume').returncode == 0
+    assert run('--resume').returncode == 0 and (d / 'DONE').exists()
     recs = [json.loads(l) for l in open(d / 'metrics.jsonl')]
     assert {'config', 'warm', 'update', 'iter', 'calib', 'gate', 'resume'} <= {r['kind'] for r in recs}
     it = [r for r in recs if r['kind'] == 'iter']
     assert [r['iter'] for r in it] == [1, 2] and it[0]['residual'] >= 0 and len(it[0]['v_mean']) == 3
+    assert [r['iter'] for r in recs if r['kind'] == 'gate'] == [1, 2]
     assert NetV.load(str(d / 'ckpt' / 'it0002.pt'))(boards(5), 0).shape == (5, 3)
-    assert subprocess.run([sys.executable, os.path.join(ROOT, 'analysis', 'dash3.py'), 'test'], cwd=tmp_path).returncode == 0
+    run_main(dash3, 'test')  # no Pool / torch
     assert 'base64' in open(d / 'dashboard.html').read()

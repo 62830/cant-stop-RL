@@ -1,7 +1,9 @@
 import os, sys, copy, random
+from collections import Counter
 from functools import partial
 from itertools import product
 import numpy as np
+import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import fastrules as fr
 from game import Game
@@ -9,6 +11,9 @@ from baselines import V2
 from heuristics import BEST_VH3
 from solver_agent import SolverAgent
 from eval3 import luck3, _game3, evaluate3, evaluate3_paired_detail
+
+DICE = Counter(tuple(sorted(d)) for d in product(range(1, 7), repeat=4))  # all 1296 outcomes, by multiset
+W = np.array(list(DICE.values())) / 1296
 
 def test_luck3_unbiased():
     # mean luck vector over all 1296 dice is 0 (and each outcome's sums to 0): turn starts, mid-turn (with a claim) states
@@ -23,15 +28,16 @@ def test_luck3_unbiased():
     for s in rng.sample(start, 4) + rng.sample(mid, 6) + [claim]:
         s = copy.deepcopy(s)
         ls = []
-        for d in product(range(1, 7), repeat=4):
+        for d in DICE:
             s.dice = list(d)
             ls.append(luck3(ref, s))
         ls = np.array(ls)
         assert np.abs(ls.sum(1)).max() < 1e-12 and np.abs(ls).max() > 1e-3
-        dev.append(np.abs(ls.mean(0)).max())
+        dev.append(np.abs(W @ ls).max())
     print(f'max |mean L| = {max(dev):.2e}')
     assert max(dev) < 1e-12
 
+@pytest.mark.slow
 def test_paired_matches_raw():
     # adjustment leaves the games (winners) unchanged; adjusted rates sum to 1 per seed
     mk = [partial(SolverAgent, BEST_VH3), V2, V2]

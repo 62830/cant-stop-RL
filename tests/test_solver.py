@@ -133,6 +133,7 @@ def test_best_move_matches_state():
             ref = max(sol.value(_tmp(dict(zip(*s.unsafe_pick(a))))) for a in legal)
             assert sol.value(bm[1]) == ref
 
+@pytest.mark.slow
 def test_timing():
     prog = np.zeros((2, 13), np.int8)
     solve_turn(prog, 0, heur)
