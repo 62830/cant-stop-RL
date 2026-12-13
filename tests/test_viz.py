@@ -1,4 +1,5 @@
 import os, sys, copy, random
+from contextlib import contextmanager
 import numpy as np
 import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,19 +29,19 @@ def test_eval_initial(c):
     st = S.state(np.zeros((2, 13), np.int8), 0)
     e0, e1 = ok(c.post('/eval', json=st)), ok(c.post('/eval', json=dict(st, p=1)))
     assert 0 < e0['v_net'] < 1 and 0 < e0['v_solved'] < 1 and e0['stop'] is None
-    assert e0['v_net_p0'] == e0['v_net'] and abs(e1['v_net_p0'] - (1 - e1['v_net'])) < 1e-12
-    assert abs(e1['v_solved_p0'] - (1 - e1['v_solved'])) < 1e-12
+    assert e0['v_net_vec'] == [e0['v_net'], 1 - e0['v_net']] and abs(e1['v_net_vec'][0] - (1 - e1['v_net'])) < 1e-12
+    assert abs(e1['v_solved_vec'][0] - (1 - e1['v_solved'])) < 1e-12
     e = ok(c.post('/eval', json=dict(st, dice=[1, 2, 3, 4])))
     vs = [d['value'] for d in e['picks']]
     assert vs == sorted(vs, reverse=True) and e['v_roll'] == vs[0] <= e['v_solved'] + 1e-9
 
-def _states(n, seed=0):
+def _states(n, seed=0, N=2):
     # mid-game states (picks and go/stop) from a random-ish playout
     random.seed(seed)
-    out, s = [], State()
+    out, s = [], State(N)
     while len(out) < n:
         if s.is_terminal():
-            s = State()
+            s = State(N)
         legal = s.get_legal_actions()
         if not legal[0].is_null() and len(legal) > 1 and random.random() < 0.3:
             out.append(copy.deepcopy(s))
@@ -48,11 +49,10 @@ def _states(n, seed=0):
         s, _ = s.update(a)
     return out
 
-def test_act_matches_agent(c):
-    ref = SolverAgent(S.agent.value_fn)
-    for s in _states(20):
+def _act_matches(c, ref, name, sts):
+    for s in sts:
         a = ref.act(s)
-        got = ok(c.post('/act', json=js(s)))['action']
+        got = ok(c.post('/act', json=dict(state=js(s), agent=name)))['action']
         if s.wait_for_go:
             assert got == str(a)
         else:
@@ -62,6 +62,11 @@ def test_act_matches_agent(c):
             sol = ref.solution(prog, p, tmp)
             v = lambda t: 1.0 if fr.stop_wins(prog, p, t) else sol.value(t)
             assert abs(v(new) - v(want)) < 1e-12
+
+def test_act_matches_agent(c):
+    _act_matches(c, SolverAgent(S.agent.value_fn), 'pi', _states(20))
+    _act_matches(c, SolverAgent(S.agents['vh'].value_fn), 'vh', _states(5, seed=7))
+    assert c.post('/act', json=dict(state=js(_states(1)[0]), agent='x')).status_code == 400
 
 def test_autoplay(c):
     random.seed(1)
@@ -169,7 +174,8 @@ def _boards():
 
 def test_single_ckpt(c):
     from value_net import FusedNet, NetV
-    assert S.info == dict(model='single', n=1, ckpts=[os.path.join(ROOT, 'runs/td30/it0082.pt')])
+    assert S.info == dict(model='single', n=1, ckpts=[os.path.join(ROOT, 'runs/td30/it0082.pt')], players=2,
+                          agents=[dict(name='pi', label=None), dict(name='vh', label='Solver+V_h')])
     assert isinstance(S.agent.value_fn, FusedNet) and c.get('/info').json == S.info
     ref = NetV.load(S.info['ckpts'][0])
     assert np.allclose(_vnet(c, _boards()), [ref(b[None], p)[0] for b, p in _boards()], atol=1e-6)
@@ -177,15 +183,95 @@ def test_single_ckpt(c):
 def test_ensemble_ckpts(c):
     from value_net import Ensemble, NetV
     ens = [os.path.join(ROOT, f) for f in ('runs/td30/it0082.pt', 'runs/scratch30/it0297.pt', 'runs/wide60/it0100.pt')]
-    old = S.agent, S.info
-    try:
-        S.init(ens)
-        assert c.get('/info').json == dict(model='ensemble', n=3, ckpts=ens)
+    with swap(ens):
+        assert {k: v for k, v in c.get('/info').json.items() if k != 'agents'} == dict(model='ensemble', n=3, ckpts=ens, players=2)
         got, e, nets = _vnet(c, _boards()), Ensemble(ens), [NetV.load(f) for f in ens]
         assert (got == [e(b[None], p)[0] for b, p in _boards()]).all()
         z = [np.mean([n.logits(b[None], p).double().numpy() for n in nets]) for b, p in _boards()]
         assert np.allclose(got, 1 / (1 + np.exp(-np.array(z))), atol=1e-6, rtol=0)
         s = _states(1, seed=4)[0]
         assert ok(c.post('/act', json=js(s)))['action']
+
+@contextmanager
+def swap(ckpts):
+    # the server on ckpts for the block, then back
+    old = {k: getattr(S, k) for k in ('agent', 'agents', 'info', 'N', 'cache')}
+    try:
+        S.init(ckpts)
+        yield
     finally:
-        S.agent, S.info = old
+        for k, v in old.items():
+            setattr(S, k, v)
+
+# ---------- 3 players (runs/td3/it0240.pt); kept last: the fixture swaps the server's net for this module's remainder
+
+@pytest.fixture(scope='module')
+def c3(c):
+    with swap(os.path.join(ROOT, 'runs/td3/it0240.pt')):
+        assert S.N == 3 and c.get('/info').json['players'] == 3
+        yield c
+
+def test3_validate(c3):
+    z = np.zeros((3, 13), np.int8)
+    base = S.state(z, 2)
+    assert ok(c3.post('/validate', json=base))['ok']
+    row = lambda **kw: [kw.get(str(c), 0) for c in range(13)]
+    bad = [S.state(np.zeros((2, 13), np.int8), 0),                                  # 2-player board
+           dict(base, p=3),
+           dict(base, prog=[row(), row(**{'12': 3}), row(**{'12': 1})]),         # P1 claimed 12, P2 has progress
+           dict(base, prog=[row(**{'2': 3, '3': 5, '4': 7}), row(), row()]),      # 3 columns, no winner
+           dict(base, prog=[row(**{'2': 3, '3': 5, '4': 7}), row(**{'10': 7, '11': 5, '12': 3}), row()], winner=0),
+           dict(base, prog=[row(**{'2': 3, '3': 5, '4': 7}), row(), row()], winner=2),
+           dict(base, prog=[row(), row(), row(**{'5': 2})], tmp=row(**{'5': 2}), wait_for_go=True)]  # tmp not above P2
+    for s in bad:
+        r = c3.post('/validate', json=s)
+        assert r.status_code == 400 and r.json['error'], s
+    assert ok(c3.post('/validate', json=dict(base, prog=[row(**{'2': 3, '3': 5, '4': 7}), row(), row()], winner=0)))['ok']
+
+def test3_step_rotates(c3):
+    z = np.zeros((3, 13), np.int8)
+    for p in range(3):
+        st = S.state(z, p, tmp_of([7], [2]), wfg=True)
+        r = ok(c3.post('/step', json=dict(state=st, action='stop', next_dice=[1, 2, 3, 4])))
+        assert r['events'][0] == dict(type='banked', p=p, tmp=tmp_of([7], [2]).tolist())
+        assert r['state']['p'] == (p + 1) % 3 and r['state']['prog'][p][7] == 2
+        bust = S.state(z, p, tmp_of([2, 3, 4], [1, 1, 1]), [6, 6, 6, 6])
+        r = ok(c3.post('/step', json=dict(state=bust, action='null', next_dice=[1, 2, 3, 4])))
+        assert r['events'][0]['type'] == 'bust' and r['state']['p'] == (p + 1) % 3
+
+def test3_vectors(c3):
+    from turn_solver import solve_turn
+    for s in _states(8, seed=5, N=3):
+        prog, p, tmp = fr.from_state(s)
+        e = ok(c3.post('/eval', json=js(s)))
+        for k, kv in [(k, k + '_vec') for k in ('v_net', 'v_solved', 'stop', 'go', 'v_roll')] + [('bust_val', 'bust_vec')]:
+            if e.get(k) is not None:
+                assert abs(sum(e[kv]) - 1) < 1e-6 and abs(e[kv][p] - e[k]) < 1e-9, k
+        for d in e.get('picks', []):
+            assert abs(sum(d['vec']) - 1) < 1e-6 and abs(d['vec'][p] - d['value']) < 1e-9
+        if not tmp.any():
+            assert np.allclose(e['v_solved_vec'], solve_turn(prog, p, S.agent.value_fn, vec=True).vec, atol=1e-9)
+
+def test3_act(c3):
+    from heuristics import BEST_VH3
+    sts = _states(8, seed=6, N=3)
+    _act_matches(c3, SolverAgent(S.agent.value_fn), 'pi', sts)
+    _act_matches(c3, SolverAgent(BEST_VH3), 'vh', sts)
+
+def test3_autoplay(c3):
+    random.seed(3)
+    s = ok(c3.post('/step', json=dict(state=S.state(np.zeros((3, 13), np.int8), 0), action=None)))['state']
+    for _ in range(3000):
+        if 'winner' in s:
+            break
+        a = ok(c3.post('/act', json=dict(state=s, agent=('pi', 'vh', 'pi')[s['p']])))['action']
+        s = ok(c3.post('/step', json=dict(state=s, action=a)))['state']
+    assert s.get('winner') in (0, 1, 2) and fr.score(np.array(s['prog'], np.int8), s['winner']) >= 3
+
+def test3_boundary(c3):
+    random.seed(4)
+    prog = np.zeros((3, 13), np.int8)
+    prog[0, 6], prog[1, 7], prog[2, 2:4] = 3, 4, (3, 5)  # P2 holds 2 and 3
+    b = _boundary(c3, prog, 2, [6, 7, 12])
+    assert b['win'][-1][-1][-1] and b['lo'] == [1, 1, 1]
+    _boundary(c3, prog, 1, [7, 8, 9])
