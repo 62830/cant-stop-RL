@@ -67,7 +67,7 @@ td.mv { font-weight:600 } .acts .split { display:flex; width:100%; margin-top:2p
       <div class="row">To move <span id="toMove"></span>
         <label><input type="checkbox" id="wfg"> go/stop phase</label></div>
       <div class="row">Dice <span id="edDice"></span><button id="rollEd">roll</button><button id="clrEd">clear</button></div>
-      <div class="row"><button id="snap">Snapshot A</button><button id="clrBoard">Reset board</button></div>
+      <div class="row"><button id="snap">Snapshot A</button><button id="clrBoard">Reset board</button><button id="toPlay">Play from here</button></div>
       <div class="err" id="edErr"></div>
     </div>
     <div id="playCtl" class="card hide">
@@ -206,6 +206,17 @@ $$('#edDice input').forEach(i => i.oninput = () => { E.s.dice = readDice('#edDic
 $('#rollEd').onclick = () => { setDice([1, 2, 3, 4].map(() => 1 + Math.floor(6 * Math.random()))); changed(); };
 $('#clrEd').onclick = () => { setDice(null); changed(); };
 $('#clrBoard').onclick = () => { E.s = blank(); setDice(null); changed(); };
+$('#toPlay').onclick = async () => {  // the edited position becomes a fresh Play game (history starts here)
+  clearTimeout(G.timer); const tok = ++G.tok;
+  let s = clone(E.s);
+  try {
+    if (!s.dice && !s.wait_for_go) s = (await post('/step', {state: s, action: null, next_dice: nextRoll()})).state;
+    else await post('/validate', s);
+  } catch (x) { E.err = x.message; return renderEdit(); }
+  if (tok != G.tok) return;
+  G.s = s; G.ev = null; G.err = ''; G.hist = []; G.log = []; sel = 0; E.err = '';
+  G.paused = bot(); setTab('play'); await advance();
+};
 $('#snap').onclick = () => { E.snap = E.snap ? null : E.ev; renderEdit(); };
 function readDice(sel) {
   const d = $$(sel + ' input').map(i => parseInt(i.value));
