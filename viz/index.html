@@ -207,13 +207,12 @@ $('#rollEd').onclick = () => { setDice([1, 2, 3, 4].map(() => 1 + Math.floor(6 *
 $('#clrEd').onclick = () => { setDice(null); changed(); };
 $('#clrBoard').onclick = () => { E.s = blank(); setDice(null); changed(); };
 $('#toPlay').onclick = async () => {  // the edited position becomes a fresh Play game (history starts here)
-  clearTimeout(G.timer); const tok = ++G.tok;
   let s = clone(E.s);
   try {
     if (!s.dice && !s.wait_for_go) s = (await post('/step', {state: s, action: null, next_dice: nextRoll()})).state;
     else await post('/validate', s);
   } catch (x) { E.err = x.message; return renderEdit(); }
-  if (tok != G.tok) return;
+  clearTimeout(G.timer); ++G.tok;  // only now: a rejected position leaves the running game alone
   G.s = s; G.ev = null; G.err = ''; G.hist = []; G.log = []; sel = 0; E.err = '';
   G.paused = bot(); setTab('play'); await advance();
 };
