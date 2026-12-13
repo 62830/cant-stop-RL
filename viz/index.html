@@ -24,7 +24,8 @@ main { display:flex; flex-wrap:wrap; gap:16px; padding:16px; align-items:flex-st
 button, select, input { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:4px 10px }
 button { cursor:pointer } button:hover { border-color:var(--mute) } button:disabled { opacity:.4; cursor:default }
 button.on { background:var(--fg); color:var(--bg) }
-input.die { width:44px; text-align:center }
+input.die { width:40px; padding:4px 0; text-align:center; font-weight:600; -moz-appearance:textfield; appearance:textfield }
+input.die::-webkit-inner-spin-button, input.die::-webkit-outer-spin-button { -webkit-appearance:none; margin:0 }
 table { border-collapse:collapse; width:100% } td, th { padding:3px 6px; text-align:right } th { color:var(--mute); font-weight:500 }
 td:first-child, th:first-child { text-align:left }
 tr.best td { font-weight:600 } tr.pick:hover { background:var(--cell); cursor:pointer }
