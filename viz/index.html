@@ -145,7 +145,7 @@ function drawBoard(s, clickable) {
 function evalHTML(e, s, snap, taken) {
   if (!e) return '<span class="mute">no evaluation</span>';
   const P = `P${e.p}`, hv = headVec(e), K = hv.length, two = K == 2;
-  const d = k => snap ? ` <span class="mute num">${dlt(e[k][0] - snap[k][0])}</span>` : '';
+  const d = k => snap && snap[k] ? ` <span class="mute num">${dlt(e[k][0] - snap[k][0])}</span>` : '';
   const vrow = (n, k) => `<tr><td>${n}</td>` + (two ? `<td>${pct(e[k.slice(0, -4)])}</td><td>${pct(e[k][0])}${d(k)}</td>` : vcells(e[k], e.p)) + '</tr>';
   let o = two ? `<div class="row"><b>P(P0 wins)</b><span class="num big">${pct(hv[0])}</span>${snap ? `<span class="mute num">Δ ${dlt(hv[0] - headVec(snap)[0])} vs A</span>` : ''}</div>`
     : `<div class="row"><b>P(win)</b>${hv.map((v, i) => `<span class="num big" style="color:${pc(i)}">${pct(v)}</span>${snap ? `<span class="mute num">${dlt(v - headVec(snap)[i])}</span>` : ''}`).join(' ')}</div>`;
@@ -254,7 +254,7 @@ function openInEdit(s) {
 }
 
 // ---------- play ----------
-const G = {s: null, ev: null, hist: [], paused: false, busy: false, timer: null, log: [], tok: 0};
+const G = {s: null, ev: null, err: '', hist: [], paused: false, busy: false, timer: null, log: [], tok: 0};
 const who = p => $(`#seats [data-seat="${p}"]`).value;  // 'you' or an agent name
 const bot = () => who(G.s.p) != 'you';
 const delay = () => +$('#speed').value;
@@ -269,7 +269,7 @@ function nextRoll() {
 }
 async function newGame() {
   clearTimeout(G.timer); const tok = ++G.tok;
-  G.paused = false; G.hist = []; G.log = []; sel = 0; G.s = G.ev = null;
+  G.paused = false; G.err = ''; G.hist = []; G.log = []; sel = 0; G.s = G.ev = null;
   const s = (await post('/step', {state: blank(), action: null, next_dice: nextRoll()})).state;
   if (tok != G.tok) return;  // a newer New game (or import) owns the board
   G.s = s; await advance();
@@ -282,11 +282,13 @@ async function advance() {
   renderPlay(); schedule();
 }
 const botAct = e => e.decision ?? (e.bust ? 'null' : {pick: e.picks[0].move});  // = /act for the model, from the eval in hand
-async function botMove() {
+async function botMove(step) {  // step: one move even while paused
   if (G.busy || !G.ev || G.s.winner != null || !bot()) return;
   const name = who(G.s.p), s = G.s, tok = G.tok;
-  const a = name == 'pi' ? botAct(G.ev) : (await post('/act', {state: s, agent: name})).action;
-  if (tok == G.tok && s == G.s) act(a, AG[name]);
+  let a;
+  try { a = name == 'pi' ? botAct(G.ev) : (await post('/act', {state: s, agent: name})).action; G.err = ''; }
+  catch (x) { G.err = `${AG[name]}: ${x.message.replace(/</g, '&lt;')} (Step or Play to retry)`; G.paused = true; renderPlay(); return; }
+  if (tok == G.tok && s == G.s && (step || !G.paused) && bot() && who(s.p) == name) act(a, AG[name]);  // seat or pause changed meanwhile
 }
 async function act(a, actor) {
   if (G.busy || !G.ev) return;
@@ -305,7 +307,7 @@ async function act(a, actor) {
 }
 $('#newGame').onclick = newGame;
 $('#pause').onclick = () => { G.paused = !G.paused; clearTimeout(G.timer); if (!G.paused && G.s) advance(); renderPlay(); };
-$('#stepBtn').onclick = () => { if (G.s && bot()) botMove(); };
+$('#stepBtn').onclick = () => { if (G.s && bot()) botMove(true); };
 $('#hints').onchange = renderPlay;
 $('#seats').onchange = () => { clearTimeout(G.timer); renderPlay(); schedule(); };
 $('#acts').onclick = ev => {
@@ -319,7 +321,8 @@ function renderPlay() {
   const s = G.s, e = G.ev, hint = $('#hints').checked, you = !bot();
   drawBoard(s, false);
   $('#status').innerHTML = s.winner != null ? `<span style="color:${pc(s.winner)}">P${s.winner} wins</span>`
-    : `<span style="color:${pc(s.p)}">P${s.p}</span> ${you ? '— your move' : '— ' + AG[who(s.p)] + (G.paused ? ' (paused)' : '')}`;
+    : `<span style="color:${pc(s.p)}">P${s.p}</span> ${you ? '— your move' : '— ' + AG[who(s.p)] + (G.paused ? ' (paused)' : '')}`
+    + (G.err ? `<div class="err" style="font-size:14px">${G.err}</div>` : '');
   $('#pDice').innerHTML = (s.dice || []).map(d => `<span>${d}</span>`).join('');
   let a = '';
   if (s.winner == null && e) {
