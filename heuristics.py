@@ -103,3 +103,5 @@ def fit3(Z, y, l2=1e-6, iters=50):
         if np.abs(step).max() < 1e-10:
             break
     return w[:2], w[2:], it
+
+BEST_VH3 = VH3((0.6103751749482801, 0.4942142377197778), (-0.21134294965300116, -0.43059314559263095))  # baselines3 fit0

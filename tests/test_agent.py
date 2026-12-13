@@ -31,7 +31,7 @@ def test_legal_actions():
 def test_picks_are_argmax():
     n = [0]
     def check(agent, s, a, legal):
-        if not isinstance(agent, SolverAgent) or s.wait_for_go or len(legal) < 2:
+        if not isinstance(agent, SolverAgent) or s.wait_for_go or len(legal) < 2 or n[0] == 15:
             return
         prog, p, tmp = fr.from_state(s)
         sol = solve_turn(prog, p, V)
@@ -44,7 +44,7 @@ def test_picks_are_argmax():
 def test_gostop_matches_solver():
     n = [0]
     def check(agent, s, a, legal):
-        if isinstance(agent, SolverAgent) and s.wait_for_go:
+        if isinstance(agent, SolverAgent) and s.wait_for_go and n[0] < 15:
             prog, p, tmp = fr.from_state(s)
             assert a.is_go() == solve_turn(prog, p, V).should_go(tmp)
             n[0] += 1

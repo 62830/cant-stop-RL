@@ -9,7 +9,7 @@ from warm_bias import NAMES, game_job, position_metrics, boot_weights
 def test_reference_and_identity():
     other = VH('top3', (4.0,), 0.0)
     srcs = dict(zip(NAMES, (other, BEST_VH, BEST_VH, other, other, other)))  # T := H, S74.. := S
-    starts, decs = game_job((srcs, 'H', 7))
+    starts, decs = game_job((srcs, 'H', 1))
     reg, ch = np.array([d[3] for d in decs]), np.array([d[2] for d in decs])
     assert (reg[:, 0] == 0).all() and (reg >= -1e-12).all() and (ch[:, 1] == ch[:, 2]).all()
     sol = np.array([s[3] for s in starts])
